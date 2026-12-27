@@ -1,5 +1,5 @@
 const CARRY_WEIGHTS = [30, 20, 17.5, 15];
-const CARRY_DURATION = 600000;
+
 const MY_DEFAULTS = [
   ["Farmer's Walk", {carry: true}],
   ['Lat Pulldown', {sets: 3, target: '8–12'}],
@@ -54,7 +54,7 @@ function renderMyWorkout() {
   clearInterval(myClockInterval);
   const card = document.getElementById('myWorkoutCard');
   const data = myWorkoutData();
-  const day = data.days[currentDate] ?? {sets: {}, carry: {rounds: {}, remaining: CARRY_DURATION}};
+  const day = data.days[currentDate] ?? {sets: {}, carry: {rounds: {}, remaining: 0, duration: 0}};
   const record = action => myUpdate(() => {
     data.days[currentDate] = day;
     action();
@@ -155,27 +155,70 @@ function renderCarry(section, data, day, record) {
   const time = myElement('div', '', 'my-clock');
   time.setAttribute('role', 'timer');
   const controls = myElement('div', '', 'my-actions');
-  const toggle = myButton('', () => record(() => {
-    const remaining = carryRemaining(carry);
-    if (carry.endsAt) {
-      carry.remaining = remaining;
-      delete carry.endsAt;
-    } else if (remaining > 0) {
-      carry.endsAt = Date.now() + remaining;
+
+  // Preserve in-progress timers from the old ten-minute version.
+  if (carry.duration == null) {
+    if (!carry.endsAt && carry.remaining === 600000) carry.remaining = 0;
+    carry.duration = carry.remaining || carry.endsAt ? 600000 : 0;
+  }
+  const duration = carry.duration;
+  const elapsed = () => (carry.elapsed ?? 0) + (carry.startedAt ? Math.max(0, Date.now() - carry.startedAt) : 0);
+  const [minutesLabel, minutes] = myNumber('Minutes', 0, 1, Math.floor(duration / 60000));
+  const [secondsLabel, seconds] = myNumber('Seconds', 0, 1, duration / 1000 % 60);
+  minutes.max = 999;
+  seconds.max = 59;
+  minutes.required = seconds.required = false;
+  const fresh = !carry.startedAt && !carry.elapsed && !carry.endsAt && carry.remaining === duration;
+  if (fresh) {
+    const fields = myElement('div', '', 'my-actions');
+    fields.append(minutesLabel, secondsLabel);
+    section.append(fields, myElement('p', 'Leave at 0:00 to count up. Set a time to count down.', 'muted small'));
+  }
+  const readDuration = () => ((minutes.valueAsNumber || 0) * 60 + (seconds.valueAsNumber || 0)) * 1000;
+  const toggle = myButton('', () => {
+    if (fresh) {
+      if (!minutes.reportValidity() || !seconds.reportValidity()) return;
+
     }
-  }), 'accent');
+    record(() => {
+      if (fresh) carry.remaining = carry.duration = readDuration();
+      if (!carry.duration) {
+        if (carry.startedAt) {
+          carry.elapsed = elapsed();
+          delete carry.startedAt;
+        } else carry.startedAt = Date.now();
+      } else if (carry.endsAt) {
+        carry.remaining = carryRemaining(carry);
+        delete carry.endsAt;
+      } else {
+
+        carry.endsAt = Date.now() + carry.remaining;
+      }
+    });
+  }, 'accent');
   const reset = myButton('Reset timer', () => record(() => {
     delete carry.endsAt;
-    carry.remaining = CARRY_DURATION;
+    delete carry.startedAt;
+    carry.elapsed = carry.duration = carry.remaining = 0;
   }));
   const updateClock = () => {
-    const seconds = Math.ceil(carryRemaining(carry) / 1000);
-    time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-    toggle.textContent = seconds === 0 ? 'Time up' : carry.endsAt ? 'Pause' : seconds === 600 ? 'Start' : 'Resume';
-    toggle.disabled = seconds === 0;
-    if (!seconds) clearInterval(myClockInterval);
+    const up = !fresh && !duration;
+    const value = up ? Math.floor(elapsed()/1000) : Math.ceil((fresh ? readDuration() || 0 : carryRemaining(carry))/1000);
+    const done = !up && !fresh && value === 0;
+    time.textContent = Math.floor(value/60) + ':' + String(value%60).padStart(2,'0');
+    toggle.textContent = done ? 'Time up' : carry.startedAt ? 'Stop' : carry.endsAt ? 'Pause' : fresh ? 'Start' : 'Resume';
+    toggle.disabled = done;
+    if (done) clearInterval(myClockInterval);
   };
-  if (carry.endsAt && carryRemaining(carry) > 0) myClockInterval = setInterval(updateClock, 200);
+  minutes.oninput = seconds.oninput = updateClock;
+  minutes.onchange = seconds.onchange = () => {
+    if (minutes.checkValidity() && seconds.checkValidity()) {
+      data.days[currentDate] = day;
+      carry.duration = carry.remaining = readDuration();
+      saveState(state);
+    }
+  };
+  if (carry.startedAt || (carry.endsAt && carryRemaining(carry) > 0)) myClockInterval = setInterval(updateClock, 200);
   updateClock();
   controls.append(toggle, reset);
 
@@ -190,7 +233,37 @@ function renderCarry(section, data, day, record) {
   };
   section.append(time, controls, distanceForm, myElement('p', carryTotal(carry), 'my-summary'));
 
-  for (const weight of CARRY_WEIGHTS) {
+
+  const weights = data.carryWeights ?? [...new Set([...CARRY_WEIGHTS, ...(data.customWeights ?? [])])];
+  const hidden = Object.keys(carry.rounds).filter(w => carry.rounds[w].length && !weights.includes(Number(w)));
+  if (hidden.length) section.append(myElement('p', 'Included in total: ' + hidden.map(w => w + ' kg × ' + carry.rounds[w].length).join(' · ') + '. Add the weight again to edit.', 'muted small'));
+  const weightForm = myElement('form', '', 'my-actions');
+  const [label, input] = myNumber('Kg per hand', 0.01, 'any');
+  input.inputMode = 'decimal';
+  input.placeholder = '12.5';
+  const submit = myElement('button', '+ Add weight', 'btn');
+  submit.type = 'submit';
+  weightForm.append(label, submit);
+  weightForm.onsubmit = event => {
+    event.preventDefault();
+    const kg = input.valueAsNumber;
+    if (weights.includes(kg)) return alert('This weight already has a counter.');
+    myUpdate(() => { data.carryWeights = [...weights, kg].sort((a,b) => b-a); });
+  };
+  section.append(weightForm);
+  if (weights.length) {
+    const manage = myElement('details');
+    manage.append(myElement('summary', 'Remove weights'));
+    const options = myElement('div', '', 'my-actions');
+    for (const kg of weights) {
+      options.append(myButton('Remove ' + kg + ' kg', () => myUpdate(() => {
+        data.carryWeights = weights.filter(w => w !== kg);
+      })));
+    }
+    manage.append(myElement('p', 'Logged rounds stay in your totals and history.', 'muted small'), options);
+    section.append(manage);
+  }
+  for (const weight of weights) {
     const row = myElement('div', '', 'my-counter');
     const rounds = carry.rounds[weight] ?? [];
     const add = myButton('+', () => record(() => {
@@ -206,7 +279,7 @@ function renderCarry(section, data, day, record) {
   }
   const [date, previous] = previousMyDay(data, item => Object.values(item.carry.rounds).some(rounds => rounds.length));
   if (date) {
-    const counts = CARRY_WEIGHTS.filter(weight => previous.carry.rounds[weight]?.length)
+    const counts = Object.keys(previous.carry.rounds).map(Number).sort((a,b) => b-a).filter(weight => previous.carry.rounds[weight]?.length)
       .map(weight => `${weight} kg × ${previous.carry.rounds[weight].length}`);
     section.append(myElement('p', `Previous (${date}) · ${carryTotal(previous.carry)} · ${counts.join(' · ')}`, 'muted small'));
   }

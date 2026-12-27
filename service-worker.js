@@ -1,4 +1,4 @@
-const CACHE='gym-v21-my-workout-1';
+const CACHE='gym-v23-carry-1';
 const ASSETS=['./','./index.html','./styles.css','./app.js','./my-workout.js','./manifest.webmanifest','./apple-touch-icon.png','./apple-touch-icon-180x180.png','./icon-192.png','./icon-512.png','./maskable-512.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)));self.skipWaiting();});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(keys=>Promise.all(keys.map(k=>k!==CACHE && k.startsWith('gym-') ? caches.delete(k) : null))));self.clients.claim();});
